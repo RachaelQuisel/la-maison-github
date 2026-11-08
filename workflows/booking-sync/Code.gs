@@ -88,7 +88,7 @@ function syncReservations() {
           saveReservationMapping_(b.reservationId, mapping.eventId, now.toISOString(), hash);
           updated++;
         } catch (e) {
-          if (e.message.indexOf('Not Found') !== -1 || e.message.indexOf('404') !== -1) {
+          if (isGoneError_(e)) {
             var recreatedId = createReservationEvent_(b);
             saveReservationMapping_(b.reservationId, recreatedId, now.toISOString(), hash);
             created++;
@@ -115,7 +115,7 @@ function syncReservations() {
         Logger.log('Deleted canceled reservation: ' + resId + ' (found via ' + foundVia + ')');
         deleted++;
       } catch (e) {
-        if (e.message.indexOf('Not Found') === -1 && e.message.indexOf('404') === -1) {
+        if (!isGoneError_(e)) {
           Logger.log('Error deleting ' + resId + ': ' + e.message);
         }
       }
@@ -217,10 +217,18 @@ function parseVrboMessage_(subject, body, date) {
     return { reservationId: mCancel[1], canceled: true, source: 'VRBO' };
   }
 
-  if (subject.indexOf('Reservation from') !== 0) return null;
+  // "Reservation from" is also sent for messages on unaccepted or declined
+  // requests; those still show "Available when booked" instead of a phone.
+  // The owner's "Re: Reservation request from" copy of an accepted request
+  // is the only email some request-to-book stays receive.
+  var isReservationFrom = subject.indexOf('Reservation from') === 0;
+  var isAcceptedRequestCopy = /^Re:\s*Reservation request from\s/i.test(subject) &&
+    /confirmed your reservation/i.test(body);
+  if (!isReservationFrom && !isAcceptedRequestCopy) return null;
+  if (isReservationFrom && /Available when booked/i.test(body)) return null;
 
   var mSub = subject.match(
-    /^Reservation from\s+(.+?):\s+([A-Z][a-z]{2}\s+\d{1,2})(?:,\s*(\d{4}))?\s*-\s*([A-Z][a-z]{2}\s+\d{1,2}),\s*(\d{4})\s*-\s*Vrbo/
+    /^(?:Re:\s*)?Reservation (?:request )?from\s+(.+?):\s+([A-Z][a-z]{2}\s+\d{1,2})(?:,\s*(\d{4}))?\s*-\s*([A-Z][a-z]{2}\s+\d{1,2}),\s*(\d{4})\s*-\s*Vrbo/i
   );
   if (!mSub) return null;
   var guest = mSub[1].trim();
@@ -422,7 +430,7 @@ function findEventByReservationId_(reservationId) {
       singleEvents: true
     });
     var items = resp.items || [];
-    if (items.length === 0) return null;
+    if (items.length === 0) return findUntaggedEventByReservationId_(reservationId);
     if (items.length > 1) {
       items.sort(function(a, b) { return new Date(a.created) - new Date(b.created); });
       for (var i = 1; i < items.length; i++) {
@@ -435,6 +443,33 @@ function findEventByReservationId_(reservationId) {
     Logger.log('findEventByReservationId_ error: ' + e.message);
     return null;
   }
+}
+
+// A booking event added by hand or imported has no metadata tag, but carries
+// "Reservation: {id}" in its description. Returning it lets the caller patch
+// it, which adds the tag, instead of creating a duplicate.
+function findUntaggedEventByReservationId_(reservationId) {
+  var resp = Calendar.Events.list(CONFIG.CALENDAR_ID, {
+    q: reservationId,
+    maxResults: 10,
+    singleEvents: true
+  });
+  var matches = (resp.items || []).filter(function(ev) {
+    var title = ev.summary || '';
+    var desc = ev.description || '';
+    return /^(Airbnb|VRBO|Lodgify|Direct):/.test(title) &&
+      desc.indexOf('Reservation: ' + reservationId) !== -1;
+  });
+  if (matches.length === 0) return null;
+  matches.sort(function(a, b) { return new Date(a.created) - new Date(b.created); });
+  Logger.log('Adopted untagged calendar event for ' + reservationId + ': ' + matches[0].summary);
+  return matches[0].id;
+}
+
+// A hand-deleted event returns 410 "Resource has been deleted", not 404.
+function isGoneError_(e) {
+  var msg = (e && e.message) || '';
+  return /Not Found|404|410|has been deleted/i.test(msg);
 }
 
 function parseDateAtTime_(monthDayYear, hour, minute) {

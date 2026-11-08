@@ -32,9 +32,11 @@ let inserted=0,patched=0,removed=0;
 const booking=contextFor('booking-sync',{
   PropertiesService:{getScriptProperties:()=>({getProperties:()=>Object.fromEntries(properties),setProperty:(k,v)=>properties.set(k,v),deleteProperty:k=>properties.delete(k)})},
   Calendar:{Events:{
-    list:(calendar,options)=>{assert.equal(calendar,'test-calendar');return{items:[...events.values()].filter(e=>'reservationId='+e.extendedProperties.private.reservationId===options.privateExtendedProperty)};},
+    list:(calendar,options)=>{assert.equal(calendar,'test-calendar');
+      if(options.q)return{items:[...events.values()].filter(e=>((e.summary||'')+' '+(e.description||'')).includes(options.q))};
+      return{items:[...events.values()].filter(e=>e.extendedProperties&&'reservationId='+e.extendedProperties.private.reservationId===options.privateExtendedProperty)};},
     insert:(resource,calendar)=>{assert.equal(calendar,'test-calendar');const id='event-'+(++inserted);events.set(id,{...resource,id,created:new Date().toISOString()});return{id};},
-    patch:(resource,calendar,id)=>{assert.equal(calendar,'test-calendar');assert.ok(events.has(id));events.set(id,{...events.get(id),...resource});patched++;},
+    patch:(resource,calendar,id)=>{assert.equal(calendar,'test-calendar');if(!events.has(id))throw new Error('API call to calendar.events.patch failed with error: Resource has been deleted');events.set(id,{...events.get(id),...resource});patched++;},
     remove:(calendar,id)=>{assert.equal(calendar,'test-calendar');assert.ok(events.has(id));events.delete(id);removed++;}
   }}
 });
@@ -50,6 +52,12 @@ test('Vrbo cross-year reservation preserves both years',()=>{
   assert.equal(b.guestName,'Alex Guest');assert.equal(b.checkIn.getFullYear(),2026);assert.equal(b.checkOut.getFullYear(),2027);
 });
 test('Vrbo reservation request is not a confirmed stay',()=>assert.equal(booking.parseVrboMessage_('Reservation request from Alex','Reservation ID HA-DEMO001',new Date()),null));
+test('Vrbo message on an unaccepted request is not a stay',()=>assert.equal(booking.parseVrboMessage_('Reservation from Alex Guest: Jul 11 - Jul 13, 2027 - Vrbo #EXAMPLE','Reservation ID HA-DEMO002 Traveler Name Alex Guest Traveler Phone Available when booked',new Date('2026-10-28')),null));
+test('Vrbo accepted request copy is a confirmed stay',()=>{
+  const b=booking.parseVrboMessage_('Re: Reservation request from Alex Guest: Jul 11 - Jul 13, 2027 - Vrbo #EXAMPLE','Details of your upcoming reservation Reservation ID HA-DEMO003 Traveler Phone +1 202-555-0101 Dear Alex Guest, I have confirmed your reservation from Jul 11, 2027 to Jul 13, 2027.',new Date('2026-10-28'));
+  assert.equal(b.reservationId,'HA-DEMO003');assert.equal(b.guestName,'Alex Guest');assert.equal(b.checkIn.getFullYear(),2027);
+});
+test('Vrbo owner reply without a confirmation is ignored',()=>assert.equal(booking.parseVrboMessage_('Re: Reservation from Alex Guest: Jul 11 - Jul 13, 2027 - Vrbo #EXAMPLE','Thanks, see you soon.',new Date('2026-10-28')),null));
 test('Airbnb explicit stay years override email year',()=>{
   const body='New booking confirmed!\n\nAlex Guest\nCONFIRMATION CODE\nHMDEMO001\nCheck-in Fri, May 15, 2027 4:00 PM Checkout Mon, May 18, 2027 11:00 AM';
   const b=booking.parseAirbnbMessage_('New booking confirmed! Alex arrives May 15.',body,new Date('2026-12-01'));
@@ -74,5 +82,17 @@ test('a changed stay patches the same event and preserves manual notes',()=>{
 });
 test('cancellation removes its event and mapping',()=>{
   confirmed=[];canceled=['HMDEMO001'];booking.syncReservations();assert.equal(removed,1);assert.equal(events.size,0);assert.equal(properties.has('res_HMDEMO001'),false);
+});
+test('a hand-added booking event is adopted, not duplicated',()=>{
+  const before=inserted,beforePatched=patched;
+  events.set('manual-1',{id:'manual-1',summary:'Airbnb: Sam Sample',description:'Source: Airbnb\nReservation: HMDEMO009\nGuest: Sam Sample',created:new Date().toISOString()});
+  confirmed=[{...example,reservationId:'HMDEMO009',guestName:'Sam Sample'}];canceled=[];booking.syncReservations();
+  assert.equal(inserted,before);assert.equal(patched,beforePatched+1);assert.equal(events.get('manual-1').extendedProperties.private.reservationId,'HMDEMO009');
+  booking.syncReservations();assert.equal(inserted,before);
+});
+test('a hand-deleted event (410) is recreated on the next change',()=>{
+  const before=inserted;events.delete('manual-1');
+  confirmed=[{...example,reservationId:'HMDEMO009',guestName:'Sam Sample',checkOut:new Date('2027-06-20T11:00:00')}];booking.syncReservations();
+  assert.equal(inserted,before+1);
 });
 console.log(JSON.stringify({coverage:inheritedCoverageResult,disabledCoverageGuard:'pass',bookingCases:cases.length,bookingResults:cases,externalServiceCalls:0},null,2));

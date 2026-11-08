@@ -38,6 +38,13 @@ The public edition does not guess a three-night stay when the email lacks both a
 
 An unrecognized message format needs parser review; do not infer that a missing event means no booking exists. A cancellation can remove an event. The bounded duplicate lookup can remove duplicate tagged events. Keep a calendar backup before enabling this on operational data.
 
-The local harness checks confirmation parsing, cross-year dates, cancellation false positives, disabled defaults, no duplicate on a repeated run, changed-date patching, preservation of manual notes, and cancellation cleanup. These mocked checks do not establish that a trigger or permission is configured in another account.
+The local harness checks confirmation parsing, cross-year dates, Vrbo request handling, cancellation false positives, disabled defaults, no duplicate on a repeated run, changed-date patching, preservation of manual notes, adoption of hand-added events, recreation after deletion, and cancellation cleanup. These mocked checks do not establish that a trigger or permission is configured in another account.
+
+## Maintenance notes (November 2026)
+
+- **Lost authorization stops the sync without an error you'll see.** A password change on the Google account that owns the project revokes Gmail grants. The time trigger then stops running and new bookings simply stop appearing. Open the project, run `syncReservations` once, and approve the permissions again. Then confirm the Triggers page shows a recent last run.
+- **Vrbo request emails.** `Reservation from …` is also sent for messages on unaccepted or declined requests. Those bodies still show "Available when booked" in place of the traveler phone, so they are skipped. The owner's `Re: Reservation request from …` copy that says "confirmed your reservation" counts as a booking, because some request-to-book stays receive no other confirmation.
+- **Hand-added booking events.** An event titled `Airbnb: Name` or `VRBO: Name` with `Reservation: {id}` in its description is adopted and tagged instead of duplicated. This lets you repair missed bookings by hand or by calendar import before turning the trigger back on.
+- **Deleted events.** Calendar reports a hand-deleted event as 410 "Resource has been deleted". This is now handled like 404, so a later change recreates the event.
 
 Cleaner assignment, Airtable reconciliation, and cleaner messaging are separate processes. This folder documents Gmail-to-Calendar synchronization.
